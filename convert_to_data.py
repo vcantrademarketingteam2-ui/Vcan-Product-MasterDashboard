@@ -1,6 +1,6 @@
 """
 convert_to_data.py
-อ่าน Product Master 2026.xlsx แล้ว generate:
+อ่าน Product Master <ปี>.xlsx ปีสูงสุดในโฟลเดอร์ Y: แล้ว generate:
   src/data.js          - ข้อมูลสินค้าทั้งหมด (แทน Google Sheets CSV)
   src/retailer_data.js - Cost/Unit, Cost/Case, GP% ต่อบาร์โค้ดต่อห้าง
 
@@ -20,7 +20,27 @@ def write_if_changed(path, text):
     path.write_text(text, encoding='utf-8')
     return True
 
-XLSX_PATH = r"Y:\MARKETING\Product Master\Product Master 2026.xlsx"
+MASTER_DIR = Path(r"Y:\MARKETING\Product Master")
+
+
+def latest_master(folder):
+    """Newest 'Product Master <year>.xlsx' by the year in its name, so a copied
+    'Product Master 2027.xlsx' takes over without a code change. Skips '~$' lock files."""
+    found = [(int(m.group(1)), f) for f in folder.glob('Product Master *.xlsx')
+             if (m := re.fullmatch(r'Product Master (\d{4})\.xlsx', f.name))]
+    if not found:
+        raise SystemExit(f"No 'Product Master <year>.xlsx' in {folder}")
+    return max(found)[1]
+
+
+def _selftest_latest_master():
+    import tempfile
+    with tempfile.TemporaryDirectory() as d:
+        d = Path(d)
+        for n in ['Product Master 2026.xlsx', 'Product Master 2027.xlsx',
+                  '~$Product Master 2028.xlsx', 'Product Master 2029 old.xlsx']:
+            (d / n).touch()
+        assert latest_master(d).name == 'Product Master 2027.xlsx'
 SRC_DIR   = Path(__file__).parent / "src"
 
 # Barcode -> brand, for rows where the MASTER sheet leaves the brand cell blank
@@ -31,7 +51,7 @@ BRAND_FALLBACK = {
 
 RETAILERS = [
     'Tops', 'Villa', 'The Mall', 'Lotus', 'Homepro', 'Big C',
-    'TWD', 'Boots', 'Foodland', 'Central Department', "Pet'n me", 'Fuji', 'Watsons', 'Golden Place'
+    'TWD', 'Boots', 'Foodland', 'Central Department', "Pet'n me", 'Fuji', 'Watsons', 'Golden Place', 'Konvy'
 ]
 
 # sheet tab name -> dashboard retailer name
@@ -49,6 +69,7 @@ SHEET_MAP = {
     'central WMF' : 'Central Department',
     "Pet'n me"    : "Pet'n me",
     'Watsons'     : 'Watsons',
+    'Konvy'       : 'Konvy',
     'Gloden Place': 'Golden Place',  # sheet tab really is spelled "Gloden"
 }
 
@@ -102,16 +123,21 @@ def parse_master(ws):
 
     # find header row (row where col0 == 'company')
     hrow = None
-    for i, row in enumerate(ws.iter_rows(values_only=True, max_col=25)):
+    for i, row in enumerate(ws.iter_rows(values_only=True, max_col=40)):
         if tr(row[0]).lower() == 'company':
             hrow = i
             break
     if hrow is None:
         raise ValueError("MASTER: header row not found")
 
+    # Store columns are found by header name, so a store that has a sheet but no MASTER
+    # column yet (Konvy, Dec 2026) stays blank instead of reading the next column (Remark).
+    header = next(ws.iter_rows(min_row=hrow + 1, max_row=hrow + 1, max_col=40, values_only=True))
+    col_of = {re.sub(r'\s+', ' ', tr(h)): i for i, h in enumerate(header) if tr(h)}
+
     products, company, brand = [], '', ''
 
-    for row in ws.iter_rows(min_row=hrow + 2, values_only=True, max_col=25):
+    for row in ws.iter_rows(min_row=hrow + 2, values_only=True, max_col=40):
         row = [tr(c) for c in row]
         if not any(row):
             continue
@@ -154,9 +180,11 @@ def parse_master(ws):
             b = BRAND_FALLBACK.get(barcode, '')
 
         retailers = {}
-        for j, r in enumerate(RETAILERS):
-            idx = roff + j
-            retailers[r] = row[idx] if idx < len(row) else ''
+        for r in RETAILERS:
+            # header positions assume the normal layout (status in col H); a shifted
+            # row (roff 7) sits one column to the left
+            idx = col_of[r] - (8 - roff) if r in col_of else None
+            retailers[r] = row[idx] if idx is not None and idx < len(row) else ''
 
         try:
             rsp_val = float(re.sub(r'[^\d.]', '', rsp_raw)) if rsp_raw else 0
@@ -277,8 +305,10 @@ def parse_backfill(ws):
 
 
 def main():
-    print(f"\nReading: {XLSX_PATH}")
-    wb = openpyxl.load_workbook(XLSX_PATH, read_only=True, data_only=True)
+    _selftest_latest_master()
+    xlsx_path = latest_master(MASTER_DIR)
+    print(f"\nReading: {xlsx_path}")
+    wb = openpyxl.load_workbook(xlsx_path, read_only=True, data_only=True)
 
     # 1. MASTER -> products
     print("\n[1/3] Parsing MASTER sheet...")

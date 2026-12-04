@@ -39,9 +39,10 @@ if errorlevel 1 (
     set PREERR=1
 )
 
-if not exist "Y:\MARKETING\Product Master\Product Master 2026.xlsx" (
+REM any year: convert_to_data.py picks the highest "Product Master <year>.xlsx"
+if not exist "Y:\MARKETING\Product Master\Product Master 20??.xlsx" (
     echo   [X] Y: drive source not reachable:
-    echo       Y:\MARKETING\Product Master\Product Master 2026.xlsx
+    echo       Y:\MARKETING\Product Master\Product Master ^<year^>.xlsx
     echo       Reconnect the Y: network drive, then run again.
     set PREERR=1
 )
