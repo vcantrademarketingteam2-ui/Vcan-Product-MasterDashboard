@@ -11,6 +11,16 @@ export const UI = {
 
 export const RELEASES = [
   {
+    v: '4.2',
+    slides: [
+      {
+        img: '/whatsnew/4.2/konvy.webp', ring: [26.0, 72.0, 9.2, 11.3],
+        th: ['เพิ่มห้าง Konvy ใน Dashboard แล้ว!', 'สามารถกดที่โลโก้ในช่อง Customer เพื่อดูข้อมูล'],
+        en: ['Konvy added', 'See which products sell at Konvy. Tap its logo in the Customer panel to filter.'],
+      },
+    ],
+  },
+  {
     v: '4.1',
     slides: [
       {
