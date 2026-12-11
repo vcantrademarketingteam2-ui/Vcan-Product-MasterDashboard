@@ -208,10 +208,12 @@
     "period": "2709/10",
     "startDate": "2027-02-17",
     "activities": [
+      "looks",
       "media"
     ],
     "brands": [
-      "Dove Bar Soap"
+      "Dove Bar Soap",
+      "Sundae Bath Foam"
     ],
     "title": "Tops 2709/10"
   },
@@ -224,7 +226,8 @@
     ],
     "brands": [
       "Dove Bar Soap",
-      "Malizia Bath Foam 1L"
+      "Malizia Bath Foam 1L",
+      "Sundae Bath Foam"
     ],
     "title": "Tops 2711/12"
   },
