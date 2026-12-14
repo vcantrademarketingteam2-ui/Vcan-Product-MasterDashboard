@@ -192,14 +192,17 @@ if not exist "%~dp0.status_secret" (
 set /p STATUS_SECRET=<"%~dp0.status_secret"
 
 REM The scheduled task runs every 2 hours (9:00-17:00). "No changes" is announced once a
-REM day; after that only real updates, failures and the first good run after a failure.
+REM day; after that only real updates, the first failure and the first good run after it.
 REM The time in the text matters: LINE drops a second identical message on the same day.
 set "LINE_STATE=%~dp0logs\line_state.txt"
 set "LAST="
 if exist "%LINE_STATE%" set /p LAST=<"%LINE_STATE%"
-if "%RESULT%"=="failed" (>"%LINE_STATE%" echo failed) else (>"%LINE_STATE%" echo %DATE%)
 if "%RESULT%"=="nochange" if "%LAST%"=="%DATE%" (
     echo   [i] No changes, already reported today - LINE message skipped
+    goto end
+)
+if "%RESULT%"=="failed" if "%LAST%"=="failed" (
+    echo   [i] Still failing, already reported - LINE message skipped
     goto end
 )
 if "%RESULT%"=="nochange" if "%LAST%"=="failed" set "DETAIL=Working again (%TIME:~0,5%). %DETAIL%"
@@ -211,7 +214,10 @@ if "%RESULT%"=="updated" (
     echo   Waiting 3 min for the Cloudflare deploy before announcing on LINE ...
     ping -n 181 127.0.0.1 >nul
 )
-curl.exe -s -m 20 -o nul -w "  LINE status: HTTP %%{http_code}\n" -H "X-Status-Secret: %STATUS_SECRET%" --data-urlencode "status=%RESULT%" --data-urlencode "detail=%DETAIL%" "%STATUS_URL%"
+curl.exe -s -f -m 20 -o nul -w "  LINE status: HTTP %%{http_code}\n" -H "X-Status-Secret: %STATUS_SECRET%" --data-urlencode "status=%RESULT%" --data-urlencode "detail=%DETAIL%" "%STATUS_URL%"
+REM Remember it only if LINE got it, so a message lost to a dead connection is sent next run.
+if errorlevel 1 goto end
+if "%RESULT%"=="failed" (>"%LINE_STATE%" echo failed) else (>"%LINE_STATE%" echo %DATE%)
 
 :end
 pause
