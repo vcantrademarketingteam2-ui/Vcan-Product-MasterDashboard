@@ -181,7 +181,7 @@ echo ============================================
 echo   FAILED - nothing was pushed.
 echo ============================================
 set "RESULT=failed"
-set "DETAIL=Stopped at: %STEP%. Details in logs\daily_update.log"
+set "DETAIL=Stopped at: %STEP%. Details in logs\last_failed.log"
 set "RC=1"
 
 :finish
@@ -190,6 +190,21 @@ if not exist "%~dp0.status_secret" (
     goto end
 )
 set /p STATUS_SECRET=<"%~dp0.status_secret"
+
+REM The scheduled task runs every 2 hours (9:00-17:00). "No changes" is announced once a
+REM day; after that only real updates, failures and the first good run after a failure.
+REM The time in the text matters: LINE drops a second identical message on the same day.
+set "LINE_STATE=%~dp0logs\line_state.txt"
+set "LAST="
+if exist "%LINE_STATE%" set /p LAST=<"%LINE_STATE%"
+if "%RESULT%"=="failed" (>"%LINE_STATE%" echo failed) else (>"%LINE_STATE%" echo %DATE%)
+if "%RESULT%"=="nochange" if "%LAST%"=="%DATE%" (
+    echo   [i] No changes, already reported today - LINE message skipped
+    goto end
+)
+if "%RESULT%"=="nochange" if "%LAST%"=="failed" set "DETAIL=Working again (%TIME:~0,5%). %DETAIL%"
+if not "%RESULT%"=="nochange" set "DETAIL=%DETAIL% (%TIME:~0,5%)"
+
 REM Announce only after Cloudflare has deployed (~2 min). ping, not timeout: timeout
 REM aborts when stdin is redirected, which is how the scheduled task runs this file.
 if "%RESULT%"=="updated" (
