@@ -40,11 +40,25 @@ test('image that already has transparent pixels is untouched and returns false',
   assert.deepEqual(d, before);
 });
 
-test('near-white 249 is kept at threshold 250', () => {
+test('compression-grey 240 background is removed, 230 is kept', () => {
   const w = 4, h = 4;
-  const d = make(w, h, () => [249, 249, 249, 255]);
-  assert.equal(knockOutWhite(d, w, h), false);
-  assert.equal(alphaAt(d, w, 0, 0), 255);
+  const d = make(w, h, () => [240, 240, 240, 255]);
+  assert.equal(knockOutWhite(d, w, h), true);
+  assert.equal(alphaAt(d, w, 0, 0), 0);
+  const k = make(w, h, () => [230, 230, 230, 255]);
+  assert.equal(knockOutWhite(k, w, h), false);
+  assert.equal(alphaAt(k, w, 0, 0), 255);
+});
+
+test('light pixel on the product edge gets a soft alpha, dark edge stays opaque', () => {
+  const w = 7, h = 3;
+  // white | light grey 220 | red | red | red | white | white
+  const row = [WHITE, [220, 220, 220, 255], RED, RED, RED, WHITE, WHITE];
+  const d = make(w, h, (x, y) => (y === 1 ? row[x] : WHITE));
+  knockOutWhite(d, w, h);
+  const soft = alphaAt(d, w, 1, 1);
+  assert.ok(soft > 0 && soft < 255, `soft edge alpha ${soft}`);
+  assert.equal(alphaAt(d, w, 4, 1), 255);
 });
 
 test('fully white image becomes fully transparent', () => {

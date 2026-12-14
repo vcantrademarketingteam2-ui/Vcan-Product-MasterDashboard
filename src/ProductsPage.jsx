@@ -2,6 +2,8 @@ import { useState, useMemo, useEffect } from 'react'
 import { createPortal } from 'react-dom'
 import { BRAND_CATEGORIES, brandCategory, keyBrand } from './brandCategory.js'
 import { RETAILERS, COVER_FIT_RETAILERS } from './storeConstants.js'
+import { exportPackshot, downloadBlob, canShareFiles, makeZip } from './packshotExport.js'
+import { GENERATED_AT } from './data.js'
 import './ProductsPage.css'
 
 // Products one-stop page (v4.0.0): every product filter in a left panel, the list beside it
@@ -149,11 +151,15 @@ function BrandBoxes({ visibleBrands, selectedBrands, onToggleBrand, brandCompany
   ))
 }
 
-function ProductCard({ p, t, dark, onSelect, RetailerLogo, PackshotImg }) {
+// pick: undefined = normal card (opens the popup); true/false = Select mode, a tap ticks it.
+function ProductCard({ p, t, dark, onSelect, RetailerLogo, PackshotImg, pick, onPick }) {
   const pill = pillOf(p.status)
+  const picking = pick !== undefined
   return (
-    <button type="button" className="pp-pcard" onClick={() => onSelect(p)}>
+    <button type="button" className={`pp-pcard${pick ? ' pp-pk' : ''}`} aria-pressed={picking ? pick : undefined}
+      onClick={() => (picking ? onPick(p) : onSelect(p))}>
       <span className="pp-im">
+        {picking && <span className="pp-tick" aria-hidden="true">✓</span>}
         <PackshotImg barcode={p.barcode} side="front" placeholder="No photo yet" style={{ width: '100%', height: '100%', background: '#fff' }} />
       </span>
       <span className="pp-bn" style={{ color: p.company === 'Vcan' ? t.vcanClr : t.moolaClr }}>{p.brand}</span>
@@ -245,6 +251,65 @@ function SortSelect({ sortCol, sortDir, onSort }) {
   )
 }
 
+// Touch devices save a batch through the share sheet ("Save N Images" to Photos); mouse = one ZIP.
+const COARSE = typeof window !== 'undefined' && window.matchMedia?.('(pointer: coarse)').matches
+const FORMATS = [['png', 'PNG'], ['jpg', 'JPG'], ['webp', 'WebP']]
+
+// Front packshots of list one at a time (memory: one canvas set alive at once), then ZIP or share.
+async function buildBatch(list, fmt, onProgress) {
+  const files = [], missing = []
+  for (let i = 0; i < list.length; i++) {
+    const p = list[i]
+    try {
+      const blob = await exportPackshot(`/packshots/${p.barcode}_front.webp?v=${encodeURIComponent(GENERATED_AT)}`, fmt)
+      files.push(new File([blob], `${p.barcode}_front.${fmt}`, { type: blob.type }))
+    } catch { missing.push(p) }
+    onProgress(i + 1)
+  }
+  return { files, missing }
+}
+
+function SaveBar({ count, shown, onAll, onNone, onExit, list, t, dark, isMobile }) {
+  const [fmt, setFmt] = useState('png')
+  const [jobState, setJob] = useState(null)  // null | { done, total } | { files, skipped } (share pending) | { msg }
+  // A finished result belongs to the selection it was built from; picking more hides it.
+  const job = jobState && !jobState.total && jobState.count !== count ? null : jobState
+  const run = async () => {
+    setJob({ done: 0, total: list.length })
+    const { files, missing } = await buildBatch(list, fmt, done => setJob({ done, total: list.length }))
+    const skipped = missing.length ? ` · ${missing.length} without photo skipped` : ''
+    if (!files.length) return setJob({ count, msg: `No photo to save${skipped}` })
+    // share() needs a fresh tap (the build outlives the first tap's user activation), so ask again.
+    if (COARSE && canShareFiles(files)) return setJob({ count, files, skipped })
+    const data = await Promise.all(files.map(async f => ({ name: f.name, data: new Uint8Array(await f.arrayBuffer()) })))
+    downloadBlob(new Blob([makeZip(data)], { type: 'application/zip' }), `packshots_${files.length}_${fmt}.zip`)
+    setJob({ count, msg: `Saved ${files.length} as ZIP${skipped}` })
+  }
+  const share = () => navigator.share({ files: job.files })
+    .then(() => setJob({ count, msg: `Saved ${job.files.length}${job.skipped}` }))
+    .catch(() => { /* cancelled: keep the button so they can try again */ })
+  const busy = job && job.total
+  return createPortal(
+    <div className="pp-savebar" role="toolbar" aria-label="Save packshots"
+      style={{ ...tokens(t, dark), bottom: isMobile ? 70 : 18, fontFamily: "'Plus Jakarta Sans',sans-serif", zoom: 1.05 }}>
+      <span><b>{count}</b> selected</span>
+      <button type="button" className="pp-btn" disabled={busy} onClick={onAll}>Select all shown ({shown})</button>
+      <button type="button" className="pp-btn" disabled={busy || !count} onClick={onNone}>Clear</button>
+      <div className="pp-seg">
+        {FORMATS.map(([v, l]) => <button key={v} type="button" disabled={busy} className={fmt === v ? 'pp-on' : ''} aria-pressed={fmt === v} onClick={() => { setFmt(v); setJob(null) }}>{l}</button>)}
+      </div>
+      {job?.files
+        ? <button type="button" className="pp-btn pp-solid" onClick={share}>Save {job.files.length} images</button>
+        : busy
+          ? <span className="pp-msg">Preparing {job.done} of {job.total}…</span>
+          : <button type="button" className="pp-btn pp-solid" disabled={!count} onClick={run}>Save {count} {fmt.toUpperCase()}</button>}
+      {job?.msg && <span className="pp-msg">{job.msg}</span>}
+      <button type="button" className="pp-btn" disabled={busy} onClick={onExit}>Done</button>
+    </div>,
+    document.body
+  )
+}
+
 // Bottom sheet, portalled to <body>: a backdrop-filter ancestor would capture position:fixed
 // (see PromoSection.jsx). A portal loses inherited colour / font, so they are set explicitly.
 function Sheet({ title, heading = true, onClose, t, dark, children }) {
@@ -266,7 +331,7 @@ function Sheet({ title, heading = true, onClose, t, dark, children }) {
 }
 
 export default function ProductsPage({
-  t, dark, isMobile, glassPanel, rows, totalCount, stats,
+  t, dark, isMobile, isTablet = false, glassPanel, rows, totalCount, stats,
   search, setSearch, vendorFilter, onVendorChange, statusTab, onToggleStatus,
   selectedRetailers, onToggleRetailer, retailerCounts,
   selectedBrands, onToggleBrand, visibleBrands, brandCompany, brandCounts,
@@ -275,8 +340,24 @@ export default function ProductsPage({
 }) {
   const [view, setView] = useState('cards')     // 'cards' | 'table' (desktop only)
   const [sheet, setSheet] = useState(null)      // phone: 'brand' | 'customer' | null
+  const [showAllChips, setShowAllChips] = useState(false)
   const extRetailers = useMemo(() => RETAILERS.filter(r => selectedRetailers.includes(r)), [selectedRetailers])
-  const table = !isMobile && view === 'table'
+  const compact = isMobile || isTablet  // phone + iPad: filter sheets instead of the side panel
+  // Select mode (batch save). picked: barcode -> product, so a pick survives a filter change.
+  const [picked, setPicked] = useState(null)  // null = off
+  const picking = picked !== null
+  const togglePick = p => setPicked(m => { const n = new Map(m); n.has(p.barcode) ? n.delete(p.barcode) : n.set(p.barcode, p); return n })
+  const pickAll = () => setPicked(m => { const n = new Map(m); rows.forEach(p => n.set(p.barcode, p)); return n })
+  const table = !compact && view === 'table' && !picking
+  const selectBtn = (
+    <button type="button" className={`pp-btn${picking ? ' pp-on' : ''}`} aria-pressed={picking} onClick={() => setPicked(picking ? null : new Map())}>
+      {picking ? 'Selecting' : 'Select'}
+    </button>
+  )
+  const saveBar = picking && (
+    <SaveBar count={picked.size} shown={rows.length} list={[...picked.values()]} onAll={pickAll} onNone={() => setPicked(new Map())}
+      onExit={() => setPicked(null)} t={t} dark={dark} isMobile={isMobile} />
+  )
 
   const customerTiles = (
     <CustomerTiles selectedRetailers={selectedRetailers} onToggleRetailer={onToggleRetailer} retailerCounts={retailerCounts} RetailerLogo={RetailerLogo} dark={dark} />
@@ -288,23 +369,50 @@ export default function ProductsPage({
         brandCompany={brandCompany} brandCounts={brandCounts} BrandPlaque={BrandPlaque} t={t} />
     </>
   )
+  // Picked filters as logo chips with ×, in the summary row (stays in view while products scroll).
+  const stBtn = STATUS_BUTTONS.find(s => s.key === statusTab && s.key !== 'ALL')
+  const chipList = [
+    ...(stBtn ? [{ k: 's', name: stBtn.long, off: () => onToggleStatus(stBtn.key), body: <><i className={`pp-dot ${stBtn.dot}`} />{stBtn.long}</> }] : []),
+    ...extRetailers.map(r => ({ k: `r-${r}`, name: r, off: () => onToggleRetailer(r), logo: true,
+      body: <RetailerLogo name={r} h={20} maxW={52} dark={dark} noGlow fallbackStyle={{ fontSize: 11, fontWeight: 700 }} /> })),
+    ...selectedBrands.map(b => {
+      // Same logo, different tile: sub-brand (Vnew / Vnew Pouch 700ML) adds the part that differs,
+      // a brand split by category (L'Arbre Vert|Homecare) adds the category.
+      const name = keyBrand(b)
+      const parent = visibleBrands.map(keyBrand).find(o => o !== name && name.startsWith(o + ' '))
+      const split = visibleBrands.some(o => o !== b && keyBrand(o) === name)
+      const extra = parent ? name.slice(parent.length + 1) : split ? brandCategory(b) : ''
+      return { k: `b-${b}`, name: extra && split ? `${name} (${extra})` : name, off: () => onToggleBrand(b), logo: true,
+        body: <><BrandPlaque brand={name} company={brandCompany[b]} t={t} fixed={{ w: 52, h: 22 }} />{extra}</> }
+    }),
+  ]
+  const CHIP_CAP = 5  // ponytail: past this a "+N more" button, so Sort stays on the row
+  const shownChips = showAllChips ? chipList : chipList.slice(0, CHIP_CAP)
   const chips = (
     <>
-      {selectedBrands.map(b => <button key={`b-${b}`} type="button" className="pp-chip" onClick={() => onToggleBrand(b)} title="Remove">{keyBrand(b)}<span>×</span></button>)}
-      {extRetailers.map(r => <button key={`r-${r}`} type="button" className="pp-chip" onClick={() => onToggleRetailer(r)} title="Remove">{r}<span>×</span></button>)}
+      {shownChips.map(c => (
+        <button key={c.k} type="button" className={`pp-chip${c.logo ? ' pp-chip-l' : ''}`} onClick={c.off}
+          title={`Remove ${c.name}`} aria-label={`Remove filter ${c.name}`}>{c.body}<span>×</span></button>
+      ))}
+      {chipList.length > CHIP_CAP && (
+        <button type="button" className="pp-chip" onClick={() => setShowAllChips(v => !v)}>
+          {showAllChips ? 'Show less' : `+${chipList.length - CHIP_CAP} more`}
+        </button>
+      )}
     </>
   )
   const showing = <span>Showing <b>{rows.length}</b> of {totalCount} products</span>
   const cards = (
     <div className="pp-cards">
-      {rows.map(p => <ProductCard key={p.barcode} p={p} t={t} dark={dark} onSelect={onSelect} RetailerLogo={RetailerLogo} PackshotImg={PackshotImg} />)}
+      {rows.map(p => <ProductCard key={p.barcode} p={p} t={t} dark={dark} onSelect={onSelect} RetailerLogo={RetailerLogo} PackshotImg={PackshotImg}
+        pick={picking ? picked.has(p.barcode) : undefined} onPick={togglePick} />)}
       {rows.length === 0 && <div className="pp-empty">No product matches these filters.</div>}
     </div>
   )
 
-  if (isMobile) {
+  if (compact) {
     return (
-      <div className="pp-ph" style={tokens(t, dark)}>
+      <div className={`pp-ph${isTablet ? ' pp-tab' : ''}`} style={{ ...tokens(t, dark), paddingBottom: picking ? 120 : 0 }}>
         <SearchBox search={search} setSearch={setSearch} />
         <div className="pp-st4">
           {STATUS_BUTTONS.map(({ key, label, dot }) => (
@@ -323,8 +431,9 @@ export default function ProductsPage({
           </button>
           <button type="button" className="pp-btn" disabled={!hasActiveFilters} onClick={onClearAll}>Clear all</button>
         </div>
-        <div className="pp-sum">{showing}{chips}<span className="pp-sp" /><SortSelect sortCol={sortCol} sortDir={sortDir} onSort={onSort} /></div>
+        <div className="pp-sum">{showing}{chips}<span className="pp-sp" /><SortSelect sortCol={sortCol} sortDir={sortDir} onSort={onSort} />{selectBtn}</div>
         {cards}
+        {saveBar}
         {sheet === 'brand' && <Sheet title="Brand" heading={false} onClose={() => setSheet(null)} t={t} dark={dark}>{brandCard}</Sheet>}
         {sheet === 'customer' && (
           <Sheet title="Customer" onClose={() => setSheet(null)} t={t} dark={dark}>
@@ -359,6 +468,7 @@ export default function ProductsPage({
           {showing}{chips}<span className="pp-sp" />
           {table && extRetailers.length > 0 && <Legend />}
           <SortSelect sortCol={sortCol} sortDir={sortDir} onSort={onSort} />
+          {selectBtn}
           <div className="pp-seg">
             <button type="button" className={view === 'cards' ? 'pp-on' : ''} aria-pressed={view === 'cards'} onClick={() => setView('cards')}><IcoCards />Cards</button>
             <button type="button" className={view === 'table' ? 'pp-on' : ''} aria-pressed={view === 'table'} onClick={() => setView('table')}><IcoList />Table</button>
@@ -369,8 +479,10 @@ export default function ProductsPage({
             ? <ProductTable rows={rows} t={t} dark={dark} onSelect={onSelect} extRetailers={extRetailers} sortCol={sortCol} sortDir={sortDir}
                 onHeaderSort={onHeaderSort} RetailerLogo={RetailerLogo} RetailerDot={RetailerDot} PackshotImg={PackshotImg} />
             : cards}
+          {picking && <div style={{ height: 90 }} />}
         </div>
       </div>
+      {saveBar}
     </div>
   )
 }

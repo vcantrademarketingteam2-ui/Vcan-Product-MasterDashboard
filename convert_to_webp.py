@@ -8,6 +8,7 @@ import os
 
 PACKSHOTS_DIR = Path(__file__).parent / "public" / "packshots"
 QUALITY = 82   # 82% = คุณภาพดี, ขนาดเล็ก
+MAX_SIDE = 3000  # longest side; 8000px originals crashed iPad Safari on PNG export (canvas memory)
 
 def convert_all():
     src_files = sorted([
@@ -29,12 +30,14 @@ def convert_all():
         orig_kb = f.stat().st_size // 1024
 
         # Skip ถ้ามี webp แล้วและใหม่กว่า
-        if out.exists() and out.stat().st_mtime >= f.stat().st_mtime:
+        # (an oversized webp from before the MAX_SIDE cap is rebuilt once)
+        if out.exists() and out.stat().st_mtime >= f.stat().st_mtime and max(Image.open(out).size) <= MAX_SIDE:
             skipped += 1
             continue
 
         try:
             img = Image.open(f).convert('RGBA')
+            img.thumbnail((MAX_SIDE, MAX_SIDE), Image.LANCZOS)  # keeps aspect, never upscales
             img.save(out, 'webp', quality=QUALITY, method=4)
             webp_kb = out.stat().st_size // 1024
             orig_total += orig_kb

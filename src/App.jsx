@@ -4,11 +4,14 @@ import { RETAILERS } from './storeConstants.js'
 import ProductsPage from './ProductsPage.jsx'
 import fallbackData, { GENERATED_AT } from './data.js'
 import retailerData from './retailer_data.js'
-import promoData, { PROMO_META } from './promo_data.js'
+import promoData, { PROMO_META, GENERATED_AT as PROMO_GENERATED_AT } from './promo_data.js'
+import { compareLive, newestStamp } from './updateCheck.js'
 import PromoSection from './PromoSection.jsx'
 import WhatsNew from './WhatsNew.jsx'
 import { useWhatsNew, RELEASES } from './releaseNotes.js'
-import { knockOutWhite } from './cutout.js'
+import { exportPackshot, downloadBlob } from './packshotExport.js'
+// Auto-focus PIN boxes only with a mouse: on iPad/phone it pops the keyboard on every popup.
+const FINE_POINTER = typeof window !== 'undefined' && window.matchMedia?.('(pointer: fine)').matches
 import { upcomingWithin, bangkokToday, daysUntil } from './promoAlerts.js'
 import { periodRange, periodStatus } from './promoPlan.js'
 import { DEPT_PINS, canSeeRetailer, canViewAccessLog, logPricingAccess, getAccessLog, clearAccessLog } from './deptPins.js'
@@ -420,70 +423,6 @@ function RetailerLogo({ name, h = 28, maxW = 76, dark, fallbackStyle = {}, cover
   )
 }
 
-function parseCSVToRows(text) {
-  // Parses the full CSV text at once, correctly handling multi-line quoted fields
-  const rows = []
-  let cur = '', curRow = [], inQ = false
-  for (let i = 0; i < text.length; i++) {
-    const ch = text[i]
-    if (ch === '"') {
-      if (inQ && text[i + 1] === '"') { cur += '"'; i++ }
-      else inQ = !inQ
-    } else if (ch === ',' && !inQ) {
-      curRow.push(cur); cur = ''
-    } else if ((ch === '\n' || ch === '\r') && !inQ) {
-      if (ch === '\r' && text[i + 1] === '\n') i++
-      curRow.push(cur); rows.push(curRow); curRow = []; cur = ''
-    } else {
-      cur += ch
-    }
-  }
-  curRow.push(cur)
-  if (curRow.some(c => c)) rows.push(curRow)
-  return rows
-}
-
-function parseCSV(text) {
-  const allRows = parseCSVToRows(text)
-  const rows = []
-  let currentCompany = '', currentBrand = ''
-  const VENDORS = ['Vcan', 'Moola']
-  const tr = (s) => (s || '').trim()
-  const isBarcode = (s) => /^\d{8,}$/.test(tr(s))
-  const normalizeBrand = (b) => {
-    b = b.replace(/\n/g, ' ').replace(/\s+/g, ' ').trim()
-    if (/dove.?men/i.test(b) || /^shampoo$/i.test(b)) return 'Dove Men'
-    return b
-  }
-  for (let i = 3; i < allRows.length; i++) {
-    const row = allRows[i].map(tr)
-    if (!row.some(c => c)) continue
-    const c0 = row[0], c1 = row[1], c2 = row[2]
-    if (VENDORS.includes(c0)) currentCompany = c0
-    let barcode, product, packSize, rsp, status, retailerOffset = 8
-    if (isBarcode(c1) && c0 && !VENDORS.includes(c0) && !isBarcode(c0)) {
-      // Layout B: c0=brand, c1=barcode — checked BEFORE Layout A
-      currentBrand = normalizeBrand(c0)
-      barcode = c1; product = row[3] || ''; packSize = row[4] || ''
-      rsp = (row[5] || '').replace(/[^\d.]/g, ''); status = row[6] || ''; retailerOffset = 7
-    } else if (isBarcode(c2)) {
-      // Layout A (c1=brand, c2=barcode) or Layout C (inherited brand)
-      if (c1 && !isBarcode(c1)) currentBrand = normalizeBrand(c1)
-      barcode = c2; product = row[4] || ''; packSize = row[5] || ''
-      rsp = (row[6] || '').replace(/[^\d.]/g, ''); status = row[7] || ''; retailerOffset = 8
-    } else continue
-    // Google Sheets strips leading zeros from numeric UPC-A barcodes (12-digit → 11-digit)
-    if (barcode.length === 11) barcode = '0' + barcode
-    if (!barcode || !product || product.trim().toLowerCase() === 'total') continue
-    if (!isBarcode(barcode)) continue
-    const retailerStatus = {}
-    RETAILERS.forEach((r, j) => { retailerStatus[r] = row[retailerOffset + j] || '' })
-    const brandFinal = (currentBrand !== 'Dove Men' && /dove.?men/i.test(product)) ? 'Dove Men' : currentBrand
-    rows.push({ company: currentCompany, brand: brandFinal, barcode, product, packSize, rsp: rsp ? parseFloat(rsp) : 0, status, retailers: retailerStatus })
-  }
-  return rows
-}
-
 // ── PackshotImg: tries jpg → png → webp → placeholder ─────────────────────
 // placeholder = plain text shown instead of the emoji box when no file exists (product cards).
 function PackshotImg({ barcode, side = 'front', style = {}, placeholderSize = 40, onSrcChange, placeholder = null }) {
@@ -552,41 +491,10 @@ function ProductPopup({ product, onClose, t, dark, isMobile = false, pricing = {
       if (ext === 'png') alert('รูปนี้เป็นไฟล์ PNG อยู่แล้ว — ดาวน์โหลดไฟล์ต้นฉบับ')
       const a = document.createElement('a'); a.href = loadedSrc; a.download = dlName; a.click(); return
     }
-    const img = new Image(); img.crossOrigin = 'anonymous'
-    img.onload = () => {
-      // Fit the image (contain, centered, undistorted) into the target W×H box.
-      // Original = native box (scale 1, no padding). One missing side mirrors the other (square).
-      const boxW = tw || th || img.width
-      const boxH = th || tw || img.height
-      const scale = Math.min(boxW / img.width, boxH / img.height)
-      const dw = img.width * scale, dh = img.height * scale
-      const dx = (boxW - dw) / 2, dy = (boxH - dh) / 2
-      const canvas = document.createElement('canvas'); canvas.width = boxW; canvas.height = boxH
-      const ctx = canvas.getContext('2d')
-      if (ext === 'jpg') { ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, boxW, boxH) }
-      let source = img
-      if (ext === 'png') {
-        // Transparent PNG: knock the white studio background out at native size on its own
-        // canvas (never on the padded target), then composite. Falls back to the plain image.
-        try {
-          const nat = document.createElement('canvas'); nat.width = img.width; nat.height = img.height
-          const nctx = nat.getContext('2d')
-          nctx.drawImage(img, 0, 0)
-          const id = nctx.getImageData(0, 0, nat.width, nat.height)
-          if (knockOutWhite(id.data, nat.width, nat.height)) { nctx.putImageData(id, 0, 0); source = nat }
-        } catch { /* getImageData failed: export without cut-out */ }
-      }
-      ctx.drawImage(source, dx, dy, dw, dh)
-      const mime = ext === 'jpg' ? 'image/jpeg' : ext === 'png' ? 'image/png' : 'image/webp'
-      const q = ext === 'jpg' ? 0.92 : undefined
-      canvas.toBlob(blob => {
-        const url = URL.createObjectURL(blob)
-        const a = document.createElement('a')
-        a.href = url; a.download = `${product.barcode}_${side}.${ext}`; a.click()
-        URL.revokeObjectURL(url)
-      }, mime, q)
-    }
-    img.src = loadedSrc
+    // Fit (contain, centred) into W×H; capped at MAX_EXPORT and memory freed — see packshotExport.js.
+    exportPackshot(loadedSrc, ext, tw, th)
+      .then(blob => downloadBlob(blob, `${product.barcode}_${side}.${ext}`))
+      .catch(() => alert('Could not save this image. Try a smaller size.'))
   }
   // Popup state (side/loadedSrc/zoomed/etc.) resets per-product via the `key` prop
   // on ProductPopup at the call site (forces a remount) rather than an effect —
@@ -757,7 +665,7 @@ function ProductPopup({ product, onClose, t, dark, isMobile = false, pricing = {
               onChange={e => { setPwInput(e.target.value); setPwError(false) }}
               placeholder="PIN"
               style={{ width: isMobile ? 110 : 90, background: t.surface, border: `1.5px solid ${pwError ? '#f85149' : t.border}`, borderRadius: 8, color: t.text, padding: isMobile ? '10px 14px' : '8px 12px', fontSize: isMobile ? 18 : 14, textAlign: 'center', outline: 'none', letterSpacing: 4 }}
-              autoFocus={!isMobile}
+              autoFocus={FINE_POINTER}
             />
             <button
               type="submit"
@@ -1034,9 +942,9 @@ function IconCalendar({ size = 15 }) {
 }
 
 export default function App() {
-  const [rawData, setRawData] = useState(fallbackData)
-  const [lastUpdated, setLastUpdated] = useState(() => fmtTs(__BUILD_TIME__))
-  const [dataSource, setDataSource] = useState('xlsx')
+  const rawData = fallbackData
+  const lastUpdated = fmtTs(newestStamp(GENERATED_AT, PROMO_GENERATED_AT))
+  const [updateState, setUpdateState] = useState('') // '' | 'checking' | 'current' | 'unknown'
   const [dark, setDark] = useState(true)
   const [tab, setTab] = useState('products')
   const [alerts, setAlerts] = useState([])
@@ -1080,6 +988,8 @@ export default function App() {
   const [statusTab, setStatusTab] = useState('ALL')
   const [selectedProduct, setSelectedProduct] = useState(null)
   const [isMobile, setIsMobile] = useState(() => window.innerWidth < 768)
+  // < 1200 (iPad portrait/landscape): Products uses the phone-style filter sheets, wider card grid
+  const [narrow, setNarrow] = useState(() => window.innerWidth < 1200)
   const whatsNew = useWhatsNew()
   const [sortCol, setSortCol] = useState(null)
   const [sortDir, setSortDir] = useState('asc')
@@ -1102,7 +1012,7 @@ export default function App() {
   const [anaVendor, setAnaVendor] = useState('ALL')   // Analytics page vendor scope: 'ALL' | 'Vcan' | 'Moola'
 
   useEffect(() => {
-    const onResize = () => setIsMobile(window.innerWidth < 768)
+    const onResize = () => { setIsMobile(window.innerWidth < 768); setNarrow(window.innerWidth < 1200) }
     window.addEventListener('resize', onResize)
     return () => window.removeEventListener('resize', onResize)
   }, [])
@@ -1114,24 +1024,22 @@ export default function App() {
     if (meta) meta.setAttribute('content', dark ? '#010409' : '#f4efe9')
   }, [dark])
 
-  const handleImportCSV = (e) => {
-    const file = e.target.files[0]
-    if (!file) return
-    const reader = new FileReader()
-    reader.onload = (ev) => {
-      try {
-        const parsed = parseCSV(ev.target.result)
-        if (parsed.length > 0) {
-          setRawData(parsed); setDataSource('csv'); setSelectedBrands([])
-          setVendorFilter('ALL'); setStatusTab('ALL'); setSearch('')
-          setLastUpdated(fmtTs(file.lastModified))
-          alert('✅ Import สำเร็จ! พบ ' + parsed.length + ' รายการจาก "' + file.name + '"')
-        } else alert('❌ ไม่พบข้อมูลในไฟล์ กรุณาตรวจสอบ format ของ CSV')
-      } catch { alert('❌ เกิดข้อผิดพลาดในการอ่านไฟล์') }
-    }
-    reader.readAsText(file, 'UTF-8')
-    e.target.value = ''
+  // Reload only when the live site runs a newer version than this tab (see updateCheck.js).
+  const updateDashboard = async () => {
+    setUpdateState('checking')
+    let state = 'unknown'
+    try {
+      const res = await fetch('/', { cache: 'no-store', signal: AbortSignal.timeout?.(10000) })
+      if (res.ok) state = compareLive(await res.text(), import.meta.url)
+    } catch { /* offline or timed out: stays 'unknown' */ }
+    if (state === 'new') location.reload()
+    else setUpdateState(state)
   }
+  useEffect(() => {
+    if (updateState !== 'current' && updateState !== 'unknown') return
+    const id = setTimeout(() => setUpdateState(''), 4000)
+    return () => clearTimeout(id)
+  }, [updateState])
 
   const VENDOR_BRANDS = useMemo(() => ({
     ALL: [...new Set(rawData.map(p => brandKey(p.brand, p.product)))].filter(Boolean).sort(),
@@ -1391,7 +1299,7 @@ export default function App() {
 
   // Desktop Products tab = height-bounded two-column shell (filter panel + results scroll
   // independently, the window does not). Height is divided by the root zoom (1.05) like the rail.
-  const boundedShell = tab === 'products' && !isMobile
+  const boundedShell = tab === 'products' && !narrow
 
   return (
     <div style={{ display: 'flex', ...(boundedShell ? { height: 'calc(100vh / 1.05)', overflow: 'hidden' } : { minHeight: '100vh' }), color: t.text, fontSize: 14, zoom: 1.05,
@@ -1429,8 +1337,10 @@ export default function App() {
         /* ── universal motion system (v2.21.0) ── */
         @keyframes vcRise{from{opacity:0;transform:translateY(14px);}to{opacity:1;transform:none;}}
         @keyframes vcFade{from{opacity:0;}to{opacity:1;}}
+        @keyframes vcSpin{to{transform:rotate(360deg);}}
         .vc-lift{transition:transform .22s cubic-bezier(.22,.61,.36,1),box-shadow .25s;}
         @media(prefers-reduced-motion:no-preference){
+          .vc-spin{animation:vcSpin .8s linear infinite;}
           .vc-fade{animation:vcFade .34s ease both;}
           .vc-rise{animation:vcRise .5s cubic-bezier(.22,.61,.36,1) both;}
           .vc-rise:nth-child(1){animation-delay:.02s;}
@@ -1515,23 +1425,22 @@ export default function App() {
           padding: isMobile ? '0 12px' : '0 24px', height: 56, display: 'flex', alignItems: 'center',
           gap: isMobile ? 8 : 10, position: 'sticky', top: 0, zIndex: 50,
         }}>
-          {/* Title + version + timestamp — shown on both mobile and desktop */}
-          <div style={{ display: 'flex', alignItems: 'center', gap: 6, flex: 1, minWidth: 0, overflow: 'hidden' }}>
-            <div style={{ fontWeight: 800, fontSize: isMobile ? 14 : 17, color: t.text, letterSpacing: 0.2, whiteSpace: 'nowrap', flexShrink: 0 }}>
+          {/* Title + version + data date. Phone/tablet: two lines, so the buttons never squeeze the date out */}
+          <div style={{ display: 'flex', flexDirection: narrow ? 'column' : 'row', alignItems: narrow ? 'flex-start' : 'center', gap: narrow ? 2 : 6, flex: 1, minWidth: 0, overflow: 'hidden' }}>
+            <div style={{ fontWeight: 800, fontSize: isMobile ? 14 : 17, lineHeight: narrow ? 1.2 : undefined, color: t.text, letterSpacing: 0.2, whiteSpace: 'nowrap', flexShrink: 0 }}>
               Product Master
             </div>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 6, minWidth: 0 }}>
               <button onClick={whatsNew.reopen} title="What's new" aria-label="What's new in this version"
-                style={{ background: 'none', border: 0, padding: 0, cursor: 'pointer', fontFamily: 'inherit', color: t.accent, fontSize: isMobile ? 11 : 14, fontWeight: 700, whiteSpace: 'nowrap', flexShrink: 0, textDecoration: 'underline dotted', textUnderlineOffset: 3 }}>v4.2.2</button>
-            <div style={{ display: 'flex', alignItems: 'center', gap: 5, fontSize: isMobile ? 11 : 13, background: t.surface2, border: `1px solid ${t.border}`, borderRadius: 8, padding: isMobile ? '3px 8px' : '5px 12px', overflow: 'hidden', minWidth: 0, flexShrink: 1 }}>
-              <span style={{ width: isMobile ? 6 : 7, height: isMobile ? 6 : 7, borderRadius: '50%', flexShrink: 0, background: dataSource === 'csv' ? t.blue : t.green }} />
-              <span style={{ fontWeight: 800, color: dataSource === 'csv' ? t.blue : t.green, flexShrink: 0 }}>
-                {dataSource === 'csv' ? 'CSV' : 'XLSX'}
-              </span>
-              {lastUpdated && (
+                style={{ background: 'none', border: 0, padding: 0, cursor: 'pointer', fontFamily: 'inherit', color: t.accent, fontSize: isMobile ? 11 : narrow ? 12 : 14, fontWeight: 700, whiteSpace: 'nowrap', flexShrink: 0, textDecoration: 'underline dotted', textUnderlineOffset: 3 }}>v4.5.0</button>
+              {/* title keeps the publish time in the bundle, so even a photo-only publish changes the script name */}
+              <div title={`Data updated ${lastUpdated} · site published ${fmtTs(__BUILD_TIME__)}`} style={{ display: 'flex', alignItems: 'center', gap: 5, overflow: 'hidden', minWidth: 0, flexShrink: 1, fontSize: isMobile ? 11 : narrow ? 12 : 13, ...(narrow ? null : { background: t.surface2, border: `1px solid ${t.border}`, borderRadius: 8, padding: '5px 12px' }) }}>
+                <span style={{ width: narrow ? 6 : 7, height: narrow ? 6 : 7, borderRadius: '50%', flexShrink: 0, background: t.green }} />
+                {!isMobile && <span style={{ fontWeight: 800, color: t.green, flexShrink: 0 }}>Data updated</span>}
                 <span style={{ color: t.text, fontWeight: 500, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                  &nbsp;·&nbsp;{isMobile ? lastUpdated.split('  ')[0] : lastUpdated}
+                  {!isMobile && <>·&nbsp;</>}{lastUpdated}
                 </span>
-              )}
+              </div>
             </div>
           </div>
           <div style={{ display: 'flex', gap: isMobile ? 6 : 8, alignItems: 'center', flexShrink: 0 }}>
@@ -1687,15 +1596,26 @@ export default function App() {
                 </svg>
               )}
             </button>
-            {/* Import CSV */}
-            <label style={{
-              background: t.accent, border: 'none', borderRadius: 8,
-              padding: isMobile ? '7px 10px' : '7px 16px', color: '#000', fontSize: 12, fontWeight: 700,
-              cursor: 'pointer', display: 'inline-flex', alignItems: 'center', gap: 6,
-            }}>
-              {isMobile ? '↑ CSV' : '↑ Import CSV'}
-              <input type="file" accept=".csv" onChange={handleImportCSV} style={{ display: 'none' }} />
-            </label>
+            {/* Update dashboard: loads the newest published version; the button never changes size */}
+            <div style={{ position: 'relative' }}>
+              <button onClick={updateDashboard} disabled={updateState === 'checking'} aria-label="Update dashboard" title="Load the latest published data" style={{
+                background: t.accent, border: 'none', borderRadius: 8, fontFamily: 'inherit',
+                ...(isMobile ? { width: 40, height: 40, padding: 0 } : { padding: '7px 16px' }), color: '#000', fontSize: 12, fontWeight: 700,
+                cursor: updateState === 'checking' ? 'default' : 'pointer', display: 'inline-flex', alignItems: 'center', justifyContent: 'center', gap: 6, whiteSpace: 'nowrap',
+              }}>
+                <svg className={updateState === 'checking' ? 'vc-spin' : undefined} width={isMobile ? 18 : 14} height={isMobile ? 18 : 14} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                  <path d="M21 12a9 9 0 1 1-2.64-6.36L21 8" /><path d="M21 3v5h-5" />
+                </svg>
+                {!isMobile && 'Update dashboard'}
+              </button>
+              <div role="status" style={{ position: 'absolute', top: 'calc(100% + 8px)', right: 0, pointerEvents: 'none' }}>
+                {(updateState === 'current' || updateState === 'unknown') && (
+                  <div style={{ background: t.surface, border: `1px solid ${t.border}`, borderRadius: 8, padding: '8px 12px', fontSize: 12.5, fontWeight: 600, color: t.text, whiteSpace: 'nowrap', boxShadow: '0 8px 24px -8px rgba(0,0,0,.45)' }}>
+                    {updateState === 'current' ? 'Already up to date' : 'Couldn’t check. Please try again.'}
+                  </div>
+                )}
+              </div>
+            </div>
           </div>
         </header>
 
@@ -1707,7 +1627,7 @@ export default function App() {
           {/* PRODUCTS (one-stop page: filter panel + packshot cards / table — see ProductsPage.jsx) */}
           {tab === 'products' && (
             <ProductsPage
-              t={t} dark={dark} isMobile={isMobile} glassPanel={glassPanel}
+              t={t} dark={dark} isMobile={isMobile} isTablet={narrow && !isMobile} glassPanel={glassPanel}
               rows={sortedFiltered} totalCount={rawData.length} stats={stats}
               search={search} setSearch={setSearch}
               vendorFilter={vendorFilter} onVendorChange={handleVendorChange}
@@ -2150,7 +2070,7 @@ export default function App() {
                   if (dept) { setPromoUnlocked(true); setPromoUnlockedDept(dept); sessionStorage.setItem('pu', '1'); sessionStorage.setItem('puDept', dept); logPricingAccess(dept, 'Compensate Calculator'); setPromoPwInput('') }
                   else { setPromoPwError(true); setPromoPwInput('') }
                 }} style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
-                  <input type="password" inputMode="numeric" maxLength={10} value={promoPwInput} onChange={e => { setPromoPwInput(e.target.value); setPromoPwError(false) }} placeholder="PIN" autoFocus={!isMobile}
+                  <input type="password" inputMode="numeric" maxLength={10} value={promoPwInput} onChange={e => { setPromoPwInput(e.target.value); setPromoPwError(false) }} placeholder="PIN" autoFocus={FINE_POINTER}
                     style={{ width: isMobile ? 120 : 100, background: t.surface2, border: `1.5px solid ${promoPwError ? '#f85149' : t.border}`, borderRadius: 8, color: t.text, padding: isMobile ? '10px 14px' : '8px 12px', fontSize: isMobile ? 18 : 14, textAlign: 'center', outline: 'none', letterSpacing: 4 }} />
                   <button type="submit" style={{ background: t.accent, border: 'none', borderRadius: 8, color: '#000', fontWeight: 700, fontSize: 13, padding: isMobile ? '10px 20px' : '8px 16px', cursor: 'pointer', minHeight: isMobile ? 44 : 'unset' }}>Unlock</button>
                 </form>
