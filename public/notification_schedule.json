@@ -591,6 +591,34 @@
     "title": "TWD Bro.3 2027"
   },
   {
+    "retailer": "TWD",
+    "period": "Bro.4 2027",
+    "startDate": "2027-03-26",
+    "activities": [
+      "media"
+    ],
+    "brands": [
+      "Purex",
+      "Sofix",
+      "Somat"
+    ],
+    "title": "TWD Bro.4 2027"
+  },
+  {
+    "retailer": "TWD",
+    "period": "Bro7 2027",
+    "startDate": "2027-06-25",
+    "activities": [
+      "media"
+    ],
+    "brands": [
+      "General Fresh",
+      "Purex",
+      "combat"
+    ],
+    "title": "TWD Bro7 2027"
+  },
+  {
     "retailer": "The Mall",
     "period": "Oct",
     "startDate": "2026-10-01",
