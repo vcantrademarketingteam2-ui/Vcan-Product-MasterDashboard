@@ -7,6 +7,7 @@ from convert_promo import (
 def test_parse_start_date():
     assert parse_start_date('7/01-20/01/26') == '2026-01-07'
     assert parse_start_date('1/12-15/12/2026') == '2026-12-01'
+    assert parse_start_date('23/12-5/01/27') == '2026-12-23'   # crosses New Year
     assert parse_start_date('Jan') is None
     assert parse_start_date('SP6') is None
     assert parse_start_date('') is None

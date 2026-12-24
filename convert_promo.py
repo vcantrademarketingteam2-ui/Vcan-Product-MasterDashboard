@@ -180,9 +180,13 @@ def parse_start_date(date_range, year_hint=None):
     yr = re.match(r'\d{1,2}\s*/\s*\d{1,2}\s*/\s*(\d{2,4})', s) or re.search(r'/(\d{2,4})\s*$', s)
     if m and yr:
         day, month = int(m.group(1)), int(m.group(2))
-        y = int(yr.group(1))
+        y = _year_of(int(yr.group(1)))
+        # '23/12-5/01/27' crosses New Year: the one written year is the END's, so start is a year earlier.
+        end = re.search(r'-\s*\d{1,2}\s*/\s*(\d{1,2})\s*/\s*\d{2,4}\s*$', s)
+        if end and not re.match(r'\d{1,2}\s*/\s*\d{1,2}\s*/', s) and month > int(end.group(1)):
+            y -= 1
         if 1 <= month <= 12 and 1 <= day <= 31:
-            return f'{_year_of(y):04d}-{month:02d}-{day:02d}'
+            return f'{y:04d}-{month:02d}-{day:02d}'
         return None
     if year_hint is None:
         return None
@@ -210,6 +214,8 @@ def _selftest_parse_start_date():
         ('23/7-5/8/2569', None, '2026-07-23'),            # Foodland cross-month, Buddhist year
         ('10/12/2026-6/1/2027', None, '2026-12-10'),      # Lotus: start carries its own year
         ('22/10/26 - 18/11/26', None, '2026-10-22'),      # Watsons: both sides carry year
+        ('23/12-5/01/27', None, '2026-12-23'),            # Tops: crosses New Year, end year only
+        ('23/12-5/1/2570', None, '2026-12-23'),           # same, Buddhist year
         ('Monthly7', 2026, '2026-07-01'),                 # Villa bare name fallback
         ('Jan', 2026, '2026-01-01'),                      # Homepro bare name fallback
         ('SP6', None, None),                              # unparseable -> None

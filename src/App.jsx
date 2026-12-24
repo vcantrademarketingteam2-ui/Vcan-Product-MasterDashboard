@@ -1432,7 +1432,7 @@ export default function App() {
             </div>
             <div style={{ display: 'flex', alignItems: 'center', gap: 6, minWidth: 0 }}>
               <button onClick={whatsNew.reopen} title="What's new" aria-label="What's new in this version"
-                style={{ background: 'none', border: 0, padding: 0, cursor: 'pointer', fontFamily: 'inherit', color: t.accent, fontSize: isMobile ? 11 : narrow ? 12 : 14, fontWeight: 700, whiteSpace: 'nowrap', flexShrink: 0, textDecoration: 'underline dotted', textUnderlineOffset: 3 }}>v4.5.0</button>
+                style={{ background: 'none', border: 0, padding: 0, cursor: 'pointer', fontFamily: 'inherit', color: t.accent, fontSize: isMobile ? 11 : narrow ? 12 : 14, fontWeight: 700, whiteSpace: 'nowrap', flexShrink: 0, textDecoration: 'underline dotted', textUnderlineOffset: 3 }}>v4.5.1</button>
               {/* title keeps the publish time in the bundle, so even a photo-only publish changes the script name */}
               <div title={`Data updated ${lastUpdated} · site published ${fmtTs(__BUILD_TIME__)}`} style={{ display: 'flex', alignItems: 'center', gap: 5, overflow: 'hidden', minWidth: 0, flexShrink: 1, fontSize: isMobile ? 11 : narrow ? 12 : 13, ...(narrow ? null : { background: t.surface2, border: `1px solid ${t.border}`, borderRadius: 8, padding: '5px 12px' }) }}>
                 <span style={{ width: narrow ? 6 : 7, height: narrow ? 6 : 7, borderRadius: '50%', flexShrink: 0, background: t.green }} />
