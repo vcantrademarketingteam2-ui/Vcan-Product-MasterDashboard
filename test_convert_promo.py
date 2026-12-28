@@ -1,6 +1,10 @@
+import openpyxl
+
 from convert_promo import (
+    CONFIG,
     build_notification_schedule,
     merge_retailer_refresh,
+    parse_sheet,
     parse_start_date,
 )
 
@@ -58,5 +62,43 @@ def test_selective_refresh_preserves_other_retailers():
     assert meta['Watsons'] == {'periods': refreshed_periods}
     assert retailers == ['Tops', 'Watsons']
 
+
+def lotus_sheet(headers, item):
+    """One-product Lotus sheet: header row, date row, product row."""
+    ws = openpyxl.Workbook().active
+    for row in (headers + ['WK 02-04'], [None] * len(headers) + ['7-27/1/2027'], item + [445]):
+        ws.append(row)
+    return ws
+
+
+def test_lotus_columns_found_by_title():
+    layouts = [
+        (['Barcode', 'TPNA', 'Product', 'Pack size', 'Cost', 'RSP', 'GP%'],                     # 2026
+         ['9358131000811', '407832615', 'SUNDAE', 6, 318.9, 525, 0.35]),
+        (['UPC', 'SKU', 'รหัสสินค้า', 'Product', 'Pack size', 'Cost', 'RSP', 'GP%'],            # 2027
+         ['9358131000811', '075769305', '407832615', 'SUNDAE', 6, 318.9, 525, 0.35]),
+    ]
+    for headers, item in layouts:
+        products, periods = parse_sheet(lotus_sheet(headers, item), CONFIG['Lotus'], 'Lotus')
+        assert [p['name'] for p in periods] == ['WK 02-04'], headers
+        p = products[0]
+        assert (p['barcode'], p['product'], p['packSize'], p['cost'], p['rspIncVat'], p['gp']) == \
+            ('9358131000811', 'SUNDAE', '6', 318.9, 525, 0.35), headers
+        assert p['periods']['WK 02-04']['salePrice'] == 445
+
+
+def test_lotus_missing_title_is_rejected():
+    headers = ['UPC', 'SKU', 'รหัสสินค้า', 'Product', 'Pack size', 'Cost', 'Price', 'GP%']
+    item = ['9358131000811', '075769305', '407832615', 'SUNDAE', 6, 318.9, 525, 0.35]
+    assert parse_sheet(lotus_sheet(headers, item), CONFIG['Lotus'], 'Lotus') == ([], [])
+
+
+def test_other_stores_still_reject_shifted_columns():
+    headers = ['UPC', 'Item', 'Product', 'Pack', 'Cost', 'RSP', 'GP%']
+    item = ['9358131000811', '1', 'SUNDAE', 6, 318.9, 525, 0.35]
+    assert parse_sheet(lotus_sheet(headers, item), dict(CONFIG['Homepro'], header_row=1), 'Homepro') == ([], [])
+
+
 if __name__ == '__main__':
-    test_parse_start_date(); test_build_schedule_filters_and_shapes(); test_selective_refresh_preserves_other_retailers(); print('OK')
+    test_parse_start_date(); test_build_schedule_filters_and_shapes(); test_selective_refresh_preserves_other_retailers()
+    test_lotus_columns_found_by_title(); test_lotus_missing_title_is_rejected(); test_other_stores_still_reject_shifted_columns(); print('OK')

@@ -383,9 +383,10 @@ CONFIG = {
         'file': 'Lotus - Activity Promotion 2026.xlsx',
         'sheets': None,
         'header_row': 7,
-        # A=Barcode, B=TPNA item code, C=Product, D=Pack size, E=Cost, F=RSP, G=GP%, H+=periods
-        # (was off-by-one: read the TPNA code as the product name, leaking it into brand pills)
-        'cols': {'barcode': 1, 'product': 3, 'pack': 4, 'cost': 5, 'rsp': 6, 'gp': 7, 'period_start': 8},
+        # Columns differ per year (2027 added one before Product and titles barcode "UPC"), so
+        # find them by header title. Periods start right after GP%. A missing title rejects the sheet.
+        'titles': {'barcode': ('barcode', 'upc'), 'product': ('product',), 'pack': ('pack size',),
+                   'cost': ('cost',), 'rsp': ('rsp',), 'gp': ('gp%',)},
     },
     'TWD': {
         'file': 'TWD - Activity Promotion 2026.xlsx',
@@ -507,7 +508,24 @@ def num(val):
         return None
 
 
-def detect_header_row(rows, cfg_fallback):
+def cell_title(val):
+    """Header text for comparing: lower case, whitespace collapsed."""
+    return ' '.join(str(val or '').split()).lower()
+
+
+def cols_from_titles(header_row, titles):
+    """1-based column numbers (same shape as CONFIG 'cols') read from a header row, plus the
+    keys whose title was not found."""
+    found = [cell_title(cell.value) for cell in header_row]
+    cols = {key: next((i for i, t in enumerate(found, 1) if t in names), None)
+            for key, names in titles.items()}
+    missing = [key for key, col in cols.items() if col is None]
+    if not missing:
+        cols['period_start'] = cols['gp'] + 1
+    return cols, missing
+
+
+def detect_header_row(rows, cfg_fallback, barcode_titles=('barcode',)):
     """Find the row index (0-based) containing 'Barcode' in the first few columns.
     Sheets in the same file can have headers on different rows (e.g. Tops VCAN row 9
     vs อาหารสัตว์ row 3), so we detect per-sheet instead of trusting one config value."""
@@ -515,7 +533,7 @@ def detect_header_row(rows, cfg_fallback):
         for ci in range(0, 4):
             if ci < len(row):
                 v = row[ci].value
-                if v is not None and str(v).strip().lower() == 'barcode':
+                if cell_title(v) in barcode_titles:
                     return ri
     return cfg_fallback - 1  # fall back to config (1-indexed -> 0-indexed)
 
@@ -539,19 +557,28 @@ def looks_like_period(name, date_range):
 def parse_sheet(ws, cfg, retailer, non_vat=frozenset()):
     """Parse one worksheet, return (products list, periods list)."""
     rows = list(ws.iter_rows(values_only=False))
-    h = detect_header_row(rows, cfg['header_row'])
+    titles = cfg.get('titles')
+    barcode_titles = titles['barcode'] if titles else ('barcode',)
+    h = detect_header_row(rows, cfg['header_row'], barcode_titles)
     if h >= len(rows):
         print(f'    (!)  Header row out of range (sheet has {len(rows)} rows)')
         return [], []
 
-    c = cfg['cols']
+    if titles:
+        c, missing = cols_from_titles(rows[h], titles)
+        if missing:
+            print(f'    FAIL "{ws.title}": no column titled {", ".join(missing)} in row {h + 1} — '
+                  f'title changed? Update CONFIG["{retailer}"]["titles"]')
+            return [], []
+    else:
+        c = cfg['cols']
     ps = c['period_start'] - 1  # 0-indexed
 
     # Planners insert/delete columns (Foodland gained a "No" column at A), which silently
     # shifts every fixed index. Refuse to guess: the configured barcode column must hold
     # the "Barcode" header, otherwise the caller keeps this retailer's last good data.
     hdr = rows[h][c['barcode'] - 1].value if c['barcode'] - 1 < len(rows[h]) else None
-    if str(hdr or '').strip().lower() != 'barcode':
+    if cell_title(hdr) not in barcode_titles:
         print(f'    FAIL "{ws.title}": column {c["barcode"]} header is {hdr!r}, not "Barcode" — '
               f'columns shifted? Update CONFIG["{retailer}"]["cols"]')
         return [], []
